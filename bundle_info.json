@@ -1,0 +1,10 @@
+{
+  "file": "birdcv_artifacts_v2.zip",
+  "sha256": "dd46df0b2be218eb55f4d945755ef38f17f7558ec7b61d9c907466d5ff37b029",
+  "bytes": 25462120,
+  "signature": "3f21ec946da6b47eeda910aa4fab3da2b9717dc8882b40bc1d40da908049b7e0",
+  "public_url": "",
+  "private_backup_repository": "https://github.com/Firmman771850280/Birdcv",
+  "private_release": "https://github.com/Firmman771850280/Birdcv/releases/tag/v2.0.0",
+  "public_download_status": "Awaiting the user-provided public URL. Local companion ZIP works without GitHub authentication."
+}

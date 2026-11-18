@@ -1,0 +1,17 @@
+{
+  "seed": 9517,
+  "yolo_seed": 42,
+  "hard_images": 250,
+  "epochs": 12,
+  "size": 512,
+  "batch": 16,
+  "source_nms_iou": 0.5,
+  "fusion_nms_iou": 0.6,
+  "tile_fraction": 0.63,
+  "training_overrides": {
+    "mosaic": 1.0,
+    "close_mosaic": 3,
+    "patience": 12,
+    "plots": true
+  }
+}
