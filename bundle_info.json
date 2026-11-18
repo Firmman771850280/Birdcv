@@ -1,10 +1,11 @@
 {
   "file": "birdcv_artifacts_v2.zip",
-  "sha256": "dd46df0b2be218eb55f4d945755ef38f17f7558ec7b61d9c907466d5ff37b029",
-  "bytes": 25462120,
+  "sha256": "faab7571c0e1de462fb390ec88ee71e3291c62e7706297bf0152abf2b93d4234",
+  "bytes": 25440709,
   "signature": "3f21ec946da6b47eeda910aa4fab3da2b9717dc8882b40bc1d40da908049b7e0",
-  "public_url": "",
+  "public_url": "https://github.com/Firmman771850280/Birdcv-artifacts/releases/download/v2.0.0/birdcv_artifacts_v2.zip",
   "private_backup_repository": "https://github.com/Firmman771850280/Birdcv",
-  "private_release": "https://github.com/Firmman771850280/Birdcv/releases/tag/v2.0.0",
-  "public_download_status": "Awaiting the user-provided public URL. Local companion ZIP works without GitHub authentication."
+  "private_release": "https://github.com/Firmman771850280/Birdcv/releases/tag/v2.0.1",
+  "public_download_status": "Verified anonymous public GitHub download and complete CPU Run All with the pinned SHA-256.",
+  "public_repository": "https://github.com/Firmman771850280/Birdcv-artifacts"
 }
