@@ -15,9 +15,10 @@ import zipfile
 DATASET_NAME = "Beach Bird Detection Dataset v1.0"
 DATASET_URL = "https://www.kaggle.com/api/v1/datasets/download/liugalhigh/beach-bird"
 DATASET_SHA256 = "ea59eb2c125042a5e84cfb8c9b5dc0caa304a5b43b85ed66bcbcfa027743e5c2"
-MAX_BYTES = 1024 ** 3
+MAX_BYTES = 1024**3
 MAX_FILES = 10000
-CHUNK = 1024 ** 2
+CHUNK = 1024**2
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -65,12 +66,21 @@ def _member_name(name):
     parts = name.split("/")
     if not name or any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"Archive traversal or empty path component: {name}")
-    reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
-                *(f"LPT{i}" for i in range(1, 10))}
+    reserved = {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
     for part in parts:
-        if (part.endswith((".", " ")) or any(ord(char) < 32 for char in part)
-                or any(char in '<>"|?*' for char in part)
-                or part.split(".", 1)[0].upper() in reserved):
+        if (
+            part.endswith((".", " "))
+            or any(ord(char) < 32 for char in part)
+            or any(char in '<>"|?*' for char in part)
+            or part.split(".", 1)[0].upper() in reserved
+        ):
             raise ValueError(f"Unsafe Windows filename in archive: {name}")
     return PurePosixPath(*parts).as_posix()
 
@@ -82,7 +92,9 @@ def safe_extract(zip_path, dest, allowed_prefixes=None):
     entries excluded by the prefix filter. Existing files are replaced atomically.
     """
     dest = _plain_path(dest)
-    prefixes = None if allowed_prefixes is None else tuple(_member_name(p) for p in allowed_prefixes)
+    prefixes = (
+        None if allowed_prefixes is None else tuple(_member_name(p) for p in allowed_prefixes)
+    )
     extracted = []
     with zipfile.ZipFile(zip_path) as archive:
         infos = archive.infolist()
@@ -97,8 +109,7 @@ def safe_extract(zip_path, dest, allowed_prefixes=None):
             seen.add(folded)
             mode = (info.external_attr >> 16) & 0xFFFF
             kind = stat.S_IFMT(mode)
-            if (kind not in (0, stat.S_IFREG, stat.S_IFDIR)
-                    or info.external_attr & 0x400):
+            if kind not in (0, stat.S_IFREG, stat.S_IFDIR) or info.external_attr & 0x400:
                 raise ValueError(f"Archive contains a symlink/reparse/special entry: {name}")
             if info.flag_bits & 1:
                 raise ValueError("Encrypted archives are not supported.")
@@ -145,7 +156,7 @@ def download(url, dest, expected_sha256=None):
     if dest.is_file() and expected is not None and sha256(dest) == expected:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
-    partial = _plain_path(dest.with_name(dest.name + ".part"))
+    partial = _plain_path(dest.with_name(f".{dest.name}-{uuid.uuid4().hex}.part"))
     print(f"Downloading {dest.name}...", flush=True)
     digest, count = hashlib.sha256(), 0
     try:
@@ -199,7 +210,11 @@ def _bounded_datasets(base, max_depth=3):
         if depth < max_depth:
             children = sorted(path.iterdir(), key=lambda p: p.name)
             for child in children:
-                if child.name.startswith(".") or child.name in {"images", "labels", "annotation screenshot"}:
+                if child.name.startswith(".") or child.name in {
+                    "images",
+                    "labels",
+                    "annotation screenshot",
+                }:
                     continue
                 if child.is_dir() and not child.is_symlink():
                     pending.append((child, depth + 1))
@@ -208,24 +223,51 @@ def _bounded_datasets(base, max_depth=3):
 def find_dataset(ROOT, WORK):
     """Prefer supplied data; otherwise fetch the exact assigned public release."""
     root, work = Path(ROOT).resolve(), _plain_path(WORK).resolve()
-    candidates = [root / "data" / "beach-bird" / DATASET_NAME,
-                  root / "data" / DATASET_NAME, work / "data" / DATASET_NAME,
-                  root]
+    override = os.environ.get("BIRDCV_DATA_DIR")
+    if override:
+        candidate = Path(override).expanduser().resolve()
+        if not _is_dataset(candidate):
+            raise ValueError(
+                "BIRDCV_DATA_DIR must point to the assigned dataset with all images and labels."
+            )
+        print("Using the supplied Beach Bird dataset.", flush=True)
+        return candidate
+    candidates = [
+        root / "data" / "beach-bird" / DATASET_NAME,
+        root / "data" / DATASET_NAME,
+        work / "data" / DATASET_NAME,
+        root,
+    ]
     for candidate in candidates:
         if _is_dataset(candidate):
-            print(f"Using dataset: {candidate}", flush=True)
+            print("Using the local Beach Bird dataset.", flush=True)
             return candidate.resolve()
     for base in (root / "data", work / "data"):
         for candidate in _bounded_datasets(base):
-            print(f"Using dataset: {candidate}", flush=True)
+            print("Using the local Beach Bird dataset.", flush=True)
             return candidate.resolve()
     work.mkdir(parents=True, exist_ok=True)
     archive = _under(work / "downloads" / "beach-bird.zip", work)
-    download(DATASET_URL, archive, DATASET_SHA256)
-    keep = [f"{DATASET_NAME}/{name}" for name in (
-        "images", "labels", "manifest.csv", "dataset_manifest.csv", "dataset.yaml",
-        "README_CN_EN.md", "LICENSE.md", "dataset_report.json",
-    )]
+    try:
+        download(DATASET_URL, archive, DATASET_SHA256)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(
+            "Could not download or verify the assigned Kaggle release. "
+            "Extract Beach Bird Detection Dataset v1.0 under data/ or set BIRDCV_DATA_DIR."
+        ) from error
+    keep = [
+        f"{DATASET_NAME}/{name}"
+        for name in (
+            "images",
+            "labels",
+            "manifest.csv",
+            "dataset_manifest.csv",
+            "dataset.yaml",
+            "README_CN_EN.md",
+            "LICENSE.md",
+            "dataset_report.json",
+        )
+    ]
     safe_extract(archive, _under(work / "data", work), allowed_prefixes=keep)
     dataset = _under(work / "data" / DATASET_NAME, work)
     if not _is_dataset(dataset):

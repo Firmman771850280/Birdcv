@@ -42,20 +42,39 @@ def train(args):
     start = time.perf_counter()
     overrides = getattr(args, "training_overrides", {})
     model.train(
-        data=str(config.resolve()), project=str(args.output.resolve()),
-        name="fit", exist_ok=True, epochs=args.epochs, imgsz=args.size,
-        batch=args.batch, device=args.device, workers=0, seed=args.seed,
-        freeze=args.freeze, deterministic=True, optimizer="AdamW",
-        lr0=0.001, mosaic=overrides.get("mosaic", 0.5),
-        close_mosaic=overrides.get("close_mosaic", 2), amp=False,
-        patience=overrides.get("patience", 100), plots=overrides.get("plots", False), verbose=False,
+        data=str(config.resolve()),
+        project=str(args.output.resolve()),
+        name="fit",
+        exist_ok=True,
+        epochs=args.epochs,
+        imgsz=args.size,
+        batch=args.batch,
+        device=args.device,
+        workers=0,
+        seed=args.seed,
+        freeze=args.freeze,
+        deterministic=True,
+        optimizer="AdamW",
+        lr0=0.001,
+        mosaic=overrides.get("mosaic", 0.5),
+        close_mosaic=overrides.get("close_mosaic", 2),
+        amp=False,
+        patience=overrides.get("patience", 100),
+        plots=overrides.get("plots", False),
+        verbose=False,
     )
     summary = {
         "seconds": time.perf_counter() - start,
-        "train_images": len(train_samples), "val_images": len(val_samples),
-        "epochs": args.epochs, "size": args.size, "batch": args.batch,
-        "freeze": args.freeze, "weights": str(args.weights), "seed": args.seed,
-        "device": args.device, "requested_torch_threads": args.threads,
+        "train_images": len(train_samples),
+        "val_images": len(val_samples),
+        "epochs": args.epochs,
+        "size": args.size,
+        "batch": args.batch,
+        "freeze": args.freeze,
+        "initial_weights": Path(args.weights).name,
+        "seed": args.seed,
+        "device": args.device,
+        "requested_torch_threads": args.threads,
         "torch_threads_after_fit": torch.get_num_threads(),
         "training_overrides": overrides,
     }
@@ -63,6 +82,7 @@ def train(args):
 
 
 def merge(boxes, scores, iou=0.50, limit=300):
+    """Suppress overlapping candidates after mapping them to the same image."""
     if not len(scores):
         return np.empty((0, 4), dtype=np.float32), np.empty(0, dtype=np.float32)
     keep = nms(torch.from_numpy(boxes), torch.from_numpy(scores), iou)[:limit].numpy()
@@ -70,6 +90,8 @@ def merge(boxes, scores, iou=0.50, limit=300):
 
 
 class DeepDetector:
+    """Run full-image and overlapping-tile inference with one checkpoint."""
+
     def __init__(self, weights, size=512, device="cpu", fusion_iou=0.6):
         self.model = load_yolo(weights)
         self.size = size
@@ -80,21 +102,26 @@ class DeepDetector:
         # Ultralytics accepts uint8 BGR arrays. Keep a low score floor for AP.
         outputs = self.model.predict(
             source=[np.ascontiguousarray(frame[:, :, ::-1]) for frame in frames],
-            imgsz=self.size, rect=False, device=self.device, conf=0.001, iou=0.50,
-            max_det=300, verbose=False,
+            imgsz=self.size,
+            rect=False,
+            device=self.device,
+            conf=0.001,
+            iou=0.50,
+            max_det=300,
+            verbose=False,
         )
         return [(p.boxes.xyxy.cpu().numpy(), p.boxes.conf.cpu().numpy()) for p in outputs]
 
     def full(self, image):
         return self._predict([image])[0]
 
-    def both(self, image):
-        """Return full-frame and fused results from one shared full-frame pass."""
+    def fusion_inputs(self, image):
+        """Return full-frame results and candidates to reuse across final NMS settings."""
         h, w = image.shape[:2]
         tile_h, tile_w = min(h, max(32, round(0.63 * h))), min(w, max(32, round(0.63 * w)))
         starts_y, starts_x = sorted({0, h - tile_h}), sorted({0, w - tile_w})
         tiles = [(x, y) for y in starts_y for x in starts_x]
-        frames = [image] + [image[y:y+tile_h, x:x+tile_w] for x, y in tiles]
+        frames = [image] + [image[y : y + tile_h, x : x + tile_w] for x, y in tiles]
         full = self._predict([image])[0]
         tile_outputs = self._predict(frames[1:])
         boxes, scores = [full[0]], [full[1]]
@@ -119,7 +146,11 @@ class DeepDetector:
             boxes.append(local[keep] + np.array([x, y, x, y], dtype=np.float32))
             scores.append(confidence[keep])
         # Source YOLO NMS stays 0.50; final tile fusion uses the validation-selected IoU.
-        return full, merge(np.concatenate(boxes), np.concatenate(scores), iou=self.fusion_iou)
+        return full, np.concatenate(boxes), np.concatenate(scores)
+
+    def both(self, image):
+        full, boxes, scores = self.fusion_inputs(image)
+        return full, merge(boxes, scores, iou=self.fusion_iou)
 
     def tiled(self, image):
         return self.both(image)[1]

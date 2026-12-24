@@ -1,39 +1,59 @@
-# Beach Bird Detection — V2
+# Beach Bird Detection
 
-Open `COMP9517_BirdCV_RunAll.ipynb` with a Python 3.10–3.13 kernel and select **Run All**. The notebook includes the project source and prepares a separate Python worker. First-time dependency installation and dataset acquisition require internet access. Installation speed depends on the machine and connection.
+Open `COMP9517_BirdCV_RunAll.ipynb` in Jupyter and select **Run All**. The notebook shows the training curves, recomputes the test metrics from verified predictions, and infers four examples with the released models. It also renders six cases and summarizes performance by bird count and box size. The first run downloads any missing dependencies, dataset and result bundle.
 
-The notebook downloads the checksum-pinned result ZIP from the public [Birdcv-artifacts release](https://github.com/Firmman771850280/Birdcv-artifacts/releases/tag/v2.0.0) when no local copy is present. Keeping `birdcv_artifacts_v2.zip` beside the notebook avoids that download. The implementation repository `Birdcv` stays private. The public repository contains only the result ZIP and its checksum, with no implementation source. No GitHub token is needed in the notebook.
+`COMP9517_BirdCV_V4_Source.zip` contains the notebook and source files. Its default replay uses the separately versioned `birdcv_artifacts_v3.zip`. Place a matching copy beside the notebook for local use, or let the notebook download and verify it. [Result bundle release](https://github.com/Firmman771850280/Birdcv-artifacts/releases/tag/v3.0.0)
 
-Default settings are `RETRAIN=False`, `PREFER_GPU=True`, `RUN_ABLATIONS=False`. CUDA is used only after Torch/Torchvision NMS and NumPy interoperability checks succeed. Otherwise inference uses CPU. HOG always runs on CPU. Missing results fail with an explanation; they do not trigger unexpected training.
-
-The default run verifies the result manifest and dataset fingerprints, recomputes all 15 accuracy rows from complete saved test boxes/scores, checks all 3,600 per-image timing records, regenerates the plots, and performs fresh inference on four diagnostic images. Saved benchmark timings identify their original hardware; the live example timings describe the current machine. Exact floating-point predictions can differ across environments.
-
-## What was integrated
-
-- B: HOG hard-negative mining ablation code, reported validation results and provenance. The supplied comparison combines different training environments and lacks raw scores. It is labelled exploratory. The optional refit runs both variants in the same environment.
-- C: four validation configurations, complete saved validation predictions, and standalone latency measurement. Final fusion NMS 0.60 was selected on validation; source YOLO NMS remains 0.50. Four overlapping crops use the same filtering and coordinate transformation as the contributed implementation.
-- D: shared detection metrics, five deterministic test conditions and standalone timing protocol. V2 regenerates the missing complete test predictions using the delivered evaluator and frozen checkpoints. Historical D results remain separately labelled evidence.
-
-The two methods are HOG–SVM and fine-tuned YOLO11n. Tiled YOLO is an inference variant, not a separately trained third method. Thresholds are selected on validation and held fixed for all test distortions. Official annotations are unchanged. An empty label file is not proof that an image contains no birds.
-
-## Reproduction and optional experiments
-
-Set `RETRAIN=True` to refit HOG and YOLO, recalibrate thresholds on validation and repeat all five test conditions. This is substantially slower, especially on CPU. New models/results are exported separately under `.birdcv_runtime/fresh_experiment_*/`; they do not replace the frozen cache. A fresh fit may give different results; only one original seed/checkpoint was evaluated.
-
-Set `RUN_ABLATIONS=True` to run the included B/C scripts after the main demo. B refits both HOG variants; C repeats validation ablations and validation latency measurements. These add-ons do not use test images. Both core and optional source are included in the notebook.
-
-Run the metric checks with the prepared worker from this folder:
+## Source layout
 
 ```text
-.birdcv_runtime/venv/Scripts/python.exe -B -m unittest discover -s tests -v
+COMP9517_BirdCV_RunAll.ipynb  Experiment, results and demonstration
+birdcv/                     Data, detectors, metrics and visualizations
+experiment.py               Training, validation and benchmark
+profile.json                Experiment parameters
+run_experiment.py           Notebook worker entry point
+notebook_runtime.py         Worker and dependencies
+assets.py                   Dataset and download utilities
+result_bundle.py            Result bundle verification
+presentation.py             Metric replay, plots and live examples
+subgroup_analysis.py        Statistics and case selection
+subgroup_cases.py           Box verification and case figures
+requirements.txt            Dependency pins
+tests/                      Cache, HOG and metric tests
+sync_notebook.py             Synchronize notebook source cells
 ```
 
-Use `.birdcv_runtime/venv/bin/python` on macOS/Linux. Dependency setup logs are in `.birdcv_runtime/setup.log`; execution logs are in `.birdcv_runtime/last_run.log`. To switch notebook Python versions, use a new project folder or remove `.birdcv_runtime/venv` before running again.
+## Environment and tests
 
-## Outputs and hand-off
+The notebook prepares a Python 3.10–3.13 worker. A newer kernel can locate or install a Python 3.13 interpreter through uv. Set `BIRDCV_PYTHON` to point to a supported interpreter or `PREFER_GPU=False` to run on CPU. The worker checks Torchvision operators and CUDA availability before using a GPU. [uv Python installation](https://docs.astral.sh/uv/guides/install-python/)
 
-`.birdcv_runtime/last_result.json` points to the current `display` folder containing `verified_metrics.csv`, `live_predictions.csv`, `benchmark.png` and four genuine prediction figures. The artifact directory also contains raw predictions and the dataset/benchmark protocol. E can consume these records and add analysis after the final results without changing detector or evaluator code.
+To run the unit tests, use a supported Python environment and run these commands from the extracted source directory.
 
-The result ZIP contains fitted models, numerical evidence and generator hashes. Actual generator source is kept separately in `provenance/generator_sources.json` in the private source package. `bundle_info.json` records the ZIP's SHA-256 and implementation signature. Images are obtained from the assigned Kaggle dataset and generated locally. Library implementations and paper/dataset links are identified in the notebook.
+```sh
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests
+```
 
-The source-only code ZIP excludes input images, fitted weights, output figures and notebook outputs. The complete sharing folder and result ZIP serve a different purpose; do not substitute them for a course code archive when its size/content rules exclude these assets.
+On Python 3.13, `requirements.txt` pins NumPy 2.2.6 and OpenCV package 4.12.0.88. The worker prints the imported module versions and records them in `last_result.json`. Use the dependency pins for setup and the worker record for the libraries loaded during replay. The archived test protocol describes the original benchmark. Full test metrics can be checked by replaying the released boxes and scores. Fresh training and live examples can vary with the device and library environment.
+
+## Reproduce the experiment
+
+Set `RETRAIN=True` to repeat fitting, validation selection and all five test conditions. This takes substantially longer than the demonstration. YOLO11n fits a 30-epoch schedule from the pinned pretrained checkpoint. HOG–SVM fits a contrast control, a mining control and a mined detector on the same training split. Validation selects the HOG configuration, tile-fusion NMS and confidence thresholds. The released benchmark also evaluates the 12-epoch YOLO reference.
+
+Set `BIRDCV_DATA_DIR` to use a local copy of the extracted dataset. Set `BIRDCV_WORK_DIR` to choose a different cache location. The worker saves tables and plots under `display/`, including all six case figures under `subgroup_analysis/examples/`. `last_result.json` records the latest output location. Retraining writes a new result bundle under its own run directory.
+
+## Benchmark timing
+
+The selected HOG pipeline with contrast weighting and no mining took **58.5 s on CPU** in a separate refit on all 1,369 training images. This measures feature extraction and one SVM fit. The original 72.1 s covers feature extraction and both initial SVM fits. The 439.6 s in the released HOG record also includes the two mining rounds. YOLO11n training took **681.4 s on an NVIDIA GeForce RTX 4060 Laptop GPU**, with one checkpoint shared by full-image and tiled inference. Inference timings refer to the recorded benchmark on the respective devices.
+
+## Maintenance
+
+The result ZIP hash and a signature over the experiment source and profile bind the benchmark to its detector and evaluation settings. If those settings change, generate corresponding updated results. After editing embedded source files, run `python sync_notebook.py` from the extracted source directory with `nbformat` available, then use Run All to refresh the notebook outputs.
+
+## Dataset and references
+
+Kai Liu. *Beach Bird Detection Dataset v1.0*. Kaggle, September 2026. [Dataset](https://www.kaggle.com/datasets/liugalhigh/beach-bird)
+
+The HOG descriptor follows Dalal and Triggs. Slicing-aided inference is related work for the tiled method. [Dalal and Triggs](https://doi.org/10.1109/CVPR.2005.177) · [Akyon et al.](https://arxiv.org/abs/2202.06934)
+
+The project implements window extraction, fitting, tiling and fusion, matching, and analysis using the following libraries. [scikit-learn LinearSVC](https://scikit-learn.org/stable/modules/generated/sklearn.svm.LinearSVC.html) · [Ultralytics YOLO11](https://docs.ultralytics.com/models/yolo11/) · [PyTorch](https://pytorch.org/) · [Torchvision NMS](https://docs.pytorch.org/vision/stable/generated/torchvision.ops.nms.html) · [OpenCV](https://opencv.org/) · [NumPy](https://numpy.org/) · [Pillow](https://python-pillow.org/) · [Matplotlib](https://matplotlib.org/) · [pandas](https://pandas.pydata.org/) · [PyYAML](https://pyyaml.org/)

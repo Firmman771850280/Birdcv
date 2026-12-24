@@ -23,11 +23,14 @@ def read_rgb(path):
 
 
 def read_split(root, split):
+    """Return the official split in filename order with boxes in image pixels."""
     if split not in {"train", "val", "test"}:
         raise ValueError(f"Unknown split: {split}")
     images = root / "images" / split
     labels = root / "labels" / split
-    paths = sorted(path for path in images.glob("*") if path.suffix.lower() in {".jpg", ".jpeg", ".png"})
+    paths = sorted(
+        path for path in images.glob("*") if path.suffix.lower() in {".jpg", ".jpeg", ".png"}
+    )
     if not paths or not labels.is_dir():
         raise ValueError(f"Expected images/{split} and labels/{split} under {root}")
     if len({path.stem for path in paths}) != len(paths):
@@ -51,10 +54,12 @@ def read_split(root, split):
                 0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1 and 0 < h <= 1
             ):
                 raise ValueError(f"Invalid box at {label}:{number}")
-            # Convert normalized center/size labels to clipped corners; scale to pixels on the next line.
+            # Clip normalized corners before scaling them to the image dimensions.
             box = np.clip([x - w / 2, y - h / 2, x + w / 2, y + h / 2], 0, 1)
             boxes.append(box * [width, height, width, height])
-        samples.append(Sample(path, width, height, np.asarray(boxes, dtype=np.float32).reshape(-1, 4)))
+        samples.append(
+            Sample(path, width, height, np.asarray(boxes, dtype=np.float32).reshape(-1, 4))
+        )
     return samples
 
 
@@ -73,9 +78,7 @@ def audit(root):
     """Validate annotation counts, source groups and byte-identical split overlap."""
     samples = {split: read_split(root, split) for split in ("train", "val", "test")}
     records = {
-        (split, sample.path.stem): sample
-        for split, group in samples.items()
-        for sample in group
+        (split, sample.path.stem): sample for split, group in samples.items() for sample in group
     }
     split_by_id = {}
     split_by_hash = {}
@@ -106,7 +109,8 @@ def audit(root):
     return {
         "splits": {
             split: {
-                "images": len(group), "birds": sum(len(s.boxes) for s in group),
+                "images": len(group),
+                "birds": sum(len(s.boxes) for s in group),
                 "empty_images": sum(not len(s.boxes) for s in group),
                 "max_birds": max(len(s.boxes) for s in group),
             }

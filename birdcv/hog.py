@@ -1,183 +1,215 @@
-"""Multiscale HOG sliding windows with a linear SVM and hard-negative mining."""
+"""Dense HOG window descriptors and a multiscale linear SVM detector."""
 
-import argparse
 from functools import lru_cache
-import json
-import time
-from pathlib import Path
 
 import cv2
 import numpy as np
-from sklearn.svm import LinearSVC
 import torch
 from torchvision.ops import nms
 
-from .data import box_iou, read_rgb, read_split
+from .data import box_iou
 
 CELL = 4
 BINS = 9
 WINDOW = 24
-# A 24px window has 5x5 blocks, each with 4 cells and 9 bins: 900 descriptor values.
 BLOCKS = WINDOW // CELL - 1
 RATIOS = (0.63, 1.0, 1.59, 2.52)
-SIZES = tuple(12 * 1.43 ** i for i in range(11)) + (480.0,)
+SIZES = tuple(12 * 1.43**i for i in range(11)) + (480.0,)
 GEOMETRIES = tuple((round(s * r**0.5), round(s / r**0.5)) for s in SIZES for r in RATIOS)
+EMPTY_BOXES = np.empty((0, 4), np.float32)
+EMPTY_SCORES = np.empty(0, np.float32)
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=8)
 def cell_indices(rows, cols):
-    y = np.arange(rows, dtype=np.int32)[:, None] // CELL
-    x = np.arange(cols, dtype=np.int32)[None, :] // CELL
-    return ((y * (cols // CELL) + x) * BINS).ravel()
+    row = np.arange(rows, dtype=np.int32)[:, None] // CELL
+    col = np.arange(cols, dtype=np.int32)[None, :] // CELL
+    return ((row * (cols // CELL) + col) * BINS).ravel()
 
 
 def block_map(gray):
-    """Vote into unsigned orientation bins and apply overlapping L2-Hys."""
-    rows, cols = gray.shape
-    gray = gray[:rows // CELL * CELL, :cols // CELL * CELL].astype(np.float32)
+    """Compute neighboring-cell L2-Hys blocks and retain their pre-normalization energy."""
+    height, width = gray.shape
+    gray = gray[: height // CELL * CELL, : width // CELL * CELL].astype(np.float32)
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=1)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=1)
     mag, angle = cv2.cartToPolar(gx, gy, angleInDegrees=True)
     phase = (angle.ravel() % 180) * (BINS / 180)
     lower = phase.astype(np.int32)
-    weight = phase - lower
+    fraction = phase - lower
     base = cell_indices(*gray.shape)
-    hist = np.bincount(base + lower % BINS, mag.ravel() * (1 - weight), minlength=base[-1] + BINS)
-    hist += np.bincount(base + (lower + 1) % BINS, mag.ravel() * weight, minlength=len(hist))
+    hist = np.bincount(base + lower % BINS, mag.ravel() * (1 - fraction), minlength=base[-1] + BINS)
+    hist += np.bincount(base + (lower + 1) % BINS, mag.ravel() * fraction, minlength=len(hist))
     hist = hist.astype(np.float32).reshape(gray.shape[0] // CELL, gray.shape[1] // CELL, BINS)
     blocks = np.concatenate((hist[:-1, :-1], hist[:-1, 1:], hist[1:, :-1], hist[1:, 1:]), axis=2)
-    blocks /= np.sqrt((blocks**2).sum(axis=2, keepdims=True) + 1e-6)
+    energy = np.linalg.norm(blocks, axis=2, keepdims=True)
+    blocks /= np.sqrt(energy**2 + 1e-6)
     np.minimum(blocks, 0.2, out=blocks)
     blocks /= np.sqrt((blocks**2).sum(axis=2, keepdims=True) + 1e-6)
-    return blocks
+    return blocks, energy
 
 
-def crop_feature(gray, box):
-    x1, y1, x2, y2 = np.rint(box).astype(int)
-    patch = gray[y1:max(y1 + 1, y2), x1:max(x1 + 1, x2)]
-    return block_map(cv2.resize(patch, (WINDOW, WINDOW), interpolation=cv2.INTER_LINEAR)).ravel()
+def attenuate(blocks, energy, floor):
+    # Apply contrast weighting after L2-Hys so its second normalization cannot undo it.
+    return blocks * np.minimum(energy / floor, 1) if floor > 0 else blocks
+
+
+def level_layout(shape, geometry):
+    """Scale the image so the requested window fits the fixed HOG descriptor."""
+    h, w = shape
+    win_w, win_h = geometry
+    return round(w * WINDOW / win_w), round(h * WINDOW / win_h)
+
+
+def level_features(gray, geometry):
+    cols, rows = level_layout(gray.shape, geometry)
+    return block_map(cv2.resize(gray, (cols, rows), interpolation=cv2.INTER_LINEAR))
+
+
+def project_boxes(shape, geometry, ys, xs):
+    """Map HOG grid positions back to corner coordinates in the original image."""
+    h, w = shape
+    cols, rows = level_layout(shape, geometry)
+    x, y = np.asarray(xs) * CELL, np.asarray(ys) * CELL
+    return (
+        np.column_stack((x, y, x + WINDOW, y + WINDOW)) * [w / cols, h / rows, w / cols, h / rows]
+    ).astype(np.float32)
+
+
+def closest_anchors(shape, truth, geometries):
+    """Best-centered allowed anchor for every box and geometry, including edge clipping."""
+    h, w = shape
+    center = (truth[:, :2] + truth[:, 2:]) / 2
+    truth_area = (truth[:, 2:] - truth[:, :2]).prod(axis=1)
+    overlaps, positions = [], []
+    for geometry in geometries:
+        cols, rows = level_layout(shape, geometry)
+        x = np.clip(
+            np.rint((center[:, 0] * cols / w - WINDOW / 2) / CELL), 0, (cols - WINDOW) // CELL
+        )
+        y = np.clip(
+            np.rint((center[:, 1] * rows / h - WINDOW / 2) / CELL), 0, (rows - WINDOW) // CELL
+        )
+        x, y = x.astype(int), y.astype(int)
+        boxes = project_boxes(shape, geometry, y, x)
+        wh = np.maximum(
+            np.minimum(boxes[:, 2:], truth[:, 2:]) - np.maximum(boxes[:, :2], truth[:, :2]), 0
+        )
+        inter = wh.prod(axis=1)
+        overlaps.append(inter / (truth_area + (boxes[:, 2:] - boxes[:, :2]).prod(axis=1) - inter))
+        positions.append((y, x))
+    return np.array(overlaps), positions
 
 
 def best_indices(scores, limit):
-    if len(scores) > limit:
-        indices = np.argpartition(scores, -limit)[-limit:]
-    else:
-        indices = np.arange(len(scores))
-    return indices[np.argsort(-scores[indices], kind="stable")]
+    selected = (
+        np.argpartition(scores, -limit)[-limit:] if len(scores) > limit else np.arange(len(scores))
+    )
+    return selected[np.argsort(-scores[selected], kind="stable")]
+
+
+def suppress(boxes, scores, iou, limit):
+    if not len(scores):
+        return np.empty(0, dtype=int)
+    return nms(torch.from_numpy(boxes), torch.from_numpy(scores), iou)[:limit].numpy()
 
 
 class HOGDetector:
-    def __init__(self, weights, bias):
+    """Score multiscale HOG windows with a trained linear SVM."""
+
+    def __init__(self, weights, bias, contrast_floor=0.0, nms_iou=0.40, max_detections=300):
         self.weights = np.asarray(weights, dtype=np.float32).reshape(BLOCKS, BLOCKS, -1)
         self.bias = float(bias)
+        self.contrast_floor = float(contrast_floor)
+        self.nms_iou = float(nms_iou)
+        self.max_detections = int(max_detections)
 
     @classmethod
     def load(cls, path):
         with np.load(path, allow_pickle=False) as checkpoint:
-            return cls(checkpoint["weights"], checkpoint["bias"].item())
+            floor = float(checkpoint["contrast_floor"]) if "contrast_floor" in checkpoint else 0.0
+            return cls(
+                checkpoint["weights"],
+                checkpoint["bias"],
+                floor,
+                float(checkpoint.get("nms_iou", 0.4)),
+                int(checkpoint.get("max_detections", 300)),
+            )
 
-    # Correlate SVM weights with shared feature maps instead of recomputing HOG for every window.
-    def candidates(self, gray, features=False):
-        boxes, scores, descriptors = [], [], []
-        height, width = gray.shape
-        for win_w, win_h in GEOMETRIES:
-            if win_w > width or win_h > height:
-                continue
-            cols, rows = round(width * WINDOW / win_w), round(height * WINDOW / win_h)
-            level = cv2.resize(gray, (cols, rows), interpolation=cv2.INTER_LINEAR)
-            blocks = block_map(level)
-            grid = cv2.matchTemplate(blocks, self.weights, cv2.TM_CCORR)
-            picks = best_indices(grid.ravel(), 100)
-            ys, xs = np.unravel_index(picks, grid.shape)
-            coordinates = np.column_stack((xs * CELL, ys * CELL, xs * CELL + WINDOW, ys * CELL + WINDOW))
-            # Map the warped pyramid-level window coordinates back to the original image.
-            boxes.append(coordinates * [width / cols, height / rows, width / cols, height / rows])
-            scores.append(grid.ravel()[picks] + self.bias)
-            if features:
-                descriptors.extend(blocks[y:y+BLOCKS, x:x+BLOCKS].ravel() for y, x in zip(ys, xs))
-        if not scores:
-            return np.empty((0, 4), dtype=np.float32), np.empty(0, dtype=np.float32), None
-        return (
-            np.concatenate(boxes).astype(np.float32),
-            np.concatenate(scores),
-            np.stack(descriptors) if features else None,
+    def save(self, path):
+        np.savez(
+            path,
+            weights=self.weights,
+            bias=self.bias,
+            contrast_floor=self.contrast_floor,
+            nms_iou=self.nms_iou,
+            max_detections=self.max_detections,
         )
 
+    def score_grid(self, blocks):
+        """Return the SVM margin at each top-left window position."""
+        return cv2.matchTemplate(blocks, self.weights, cv2.TM_CCORR) + self.bias
+
     def __call__(self, image):
-        boxes, scores, _ = self.candidates(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY))
+        return scan(image, [self])[0][0]
+
+
+def scan(image, models, truth=None, postprocessing=None):
+    """Share dense feature maps across an ablation. Optionally audit proposal coverage."""
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    h, w = gray.shape
+    geometries = [g for g in GEOMETRIES if g[0] <= w and g[1] <= h]
+    candidates = {model: [] for model in models}
+    score_audit = []
+    for geometry in geometries:
+        block, energy = level_features(gray, geometry)
+        # Ablation variants reuse each block map and each contrast weighting.
+        by_floor = {
+            floor: attenuate(block, energy, floor) for floor in {m.contrast_floor for m in models}
+        }
+        for model, records in candidates.items():
+            features = by_floor[model.contrast_floor]
+            scores = model.score_grid(features)
+            picks = best_indices(scores.ravel(), 100)
+            ys, xs = np.unravel_index(picks, scores.shape)
+            records.append((project_boxes(gray.shape, geometry, ys, xs), scores.ravel()[picks]))
+            if truth is not None and not score_audit:
+                yi, xi = len(scores) // 2, scores.shape[1] // 2
+                direct = (
+                    np.sum(features[yi : yi + BLOCKS, xi : xi + BLOCKS] * model.weights)
+                    + model.bias
+                )
+                score_audit.append(float(abs(scores[yi, xi] - direct)))
+    predictions, audits = [], []
+    merged = {
+        model: (
+            tuple(np.concatenate(part) for part in zip(*records))
+            if records
+            else (EMPTY_BOXES, EMPTY_SCORES)
+        )
+        for model, records in candidates.items()
+    }
+    if postprocessing is None:
+        postprocessing = [(model, model.nms_iou, model.max_detections) for model in models]
+    for model, iou, cap in postprocessing:
+        boxes, scores = merged[model]
         order = best_indices(scores, 2200)
-        boxes, scores = boxes[order], scores[order]
-        keep = nms(torch.from_numpy(boxes), torch.from_numpy(scores), 0.40)[:300].numpy()
-        return boxes[keep], scores[keep]
-
-
-def fit(samples, seed, hard_images):
-    rng = np.random.default_rng(seed)
-    features, labels = [], []
-    geometries = np.asarray(GEOMETRIES)
-    for index, sample in enumerate(samples, 1):
-        gray = cv2.cvtColor(read_rgb(sample.path), cv2.COLOR_RGB2GRAY)
-        for box in sample.boxes:
-            features.append(crop_feature(gray, box))
-            labels.append(1)
-        shapes = geometries[(geometries <= [sample.width, sample.height]).all(axis=1)]
-        sizes = shapes[rng.integers(len(shapes), size=48)]
-        origins = (rng.random((len(sizes), 2)) * ([sample.width, sample.height] - sizes + 1)).astype(int)
-        proposals = np.column_stack((origins, origins + sizes))
-        overlap = box_iou(proposals, sample.boxes).max(axis=1, initial=0)
-        # Low-IoU negatives may still contain a poorly localized bird; they are not all bird-free crops.
-        for box in proposals[overlap < 0.10][:6]:
-            features.append(crop_feature(gray, box))
-            labels.append(0)
-        if index % 200 == 0:
-            print(f"Initial training features: {index}/{len(samples)}", flush=True)
-
-    def train_svm():
-        classifier = LinearSVC(C=0.03, class_weight="balanced", dual=False, max_iter=2000, random_state=seed)
-        classifier.fit(np.asarray(features, dtype=np.float32), labels)
-        return HOGDetector(classifier.coef_[0], classifier.intercept_[0])
-
-    detector = train_svm()
-    initial = len(labels)
-    # Mine a fixed-seed subset of training images; validation/test images are excluded.
-    mine = rng.choice(len(samples), size=min(hard_images, len(samples)), replace=False)
-    for index, sample_id in enumerate(mine, 1):
-        sample = samples[sample_id]
-        gray = cv2.cvtColor(read_rgb(sample.path), cv2.COLOR_RGB2GRAY)
-        boxes, margins, descriptors = detector.candidates(gray, features=True)
-        overlap = box_iou(boxes, sample.boxes).max(axis=1, initial=0)
-        valid = np.flatnonzero((overlap < 0.15) & (margins > -0.5))
-        ranked = valid[best_indices(margins[valid], 64)]
-        if len(ranked):
-            keep = nms(torch.from_numpy(boxes[ranked]), torch.from_numpy(margins[ranked]), 0.30)[:8].numpy()
-            features.extend(descriptors[ranked[keep]])
-            labels.extend([0] * len(keep))
-        if index % 50 == 0:
-            print(f"Hard-negative mining: {index}/{len(mine)}", flush=True)
-    added = len(labels) - initial
-    if added:
-        detector = train_svm()
-    return detector, {"positive_windows": sum(labels), "negative_windows": len(labels) - sum(labels),
-                      "hard_negatives": added, "mining_images": len(mine)}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--hard-images", type=int, default=250)
-    parser.add_argument("--seed", type=int, default=9517)
-    args = parser.parse_args()
-    cv2.setNumThreads(1)
-    samples = read_split(args.data, "train")
-    args.output.mkdir(parents=True, exist_ok=True)
-    start = time.perf_counter()
-    detector, info = fit(samples, args.seed, args.hard_images)
-    info.update(seconds=time.perf_counter() - start, train_images=len(samples), seed=args.seed, device="cpu")
-    np.savez(args.output / "model.npz", weights=detector.weights, bias=detector.bias)
-    (args.output / "training.json").write_text(json.dumps(info, indent=2) + "\n")
-    print(json.dumps(info, indent=2))
-
-
-if __name__ == "__main__":
-    main()
+        keep = order[suppress(boxes[order], scores[order], iou, cap)]
+        predictions.append((boxes[keep], scores[keep]))
+        if truth is not None:
+            # This is many-to-one proposal coverage, so it is an upper bound on recall.
+            hits = lambda b: int((box_iou(b, truth).max(axis=0, initial=0) >= 0.5).sum())
+            audits.append(
+                {
+                    "gt": len(truth),
+                    "per_scale_top100": hits(boxes),
+                    "global_top2200": hits(boxes[order]),
+                    "post_nms_limit": hits(boxes[keep]),
+                }
+            )
+    if truth is not None and geometries:
+        overlap, _ = closest_anchors(gray.shape, truth, geometries)
+        for audit in audits:
+            audit["all_anchors"] = int((overlap.max(axis=0, initial=0) >= 0.5).sum())
+            audit["template_score_error"] = max(score_audit, default=0.0)
+    return predictions, audits
