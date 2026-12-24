@@ -17,12 +17,17 @@ def outlined(image, boxes, colors):
 # Matching is used only for diagnostic colors; annotations never enter detector prediction.
 def comparison(image, truth, predictions):
     from PIL import ImageFont
+
     width, height = image.shape[1], image.shape[0]
-    panels = [("Official annotation", truth, None)] + [(name, boxes, scores) for name, boxes, scores in predictions]
+    panels = [("Official annotation", truth, None)] + [
+        (name, boxes, scores) for name, boxes, scores in predictions
+    ]
     cols = 2
     rows = (len(panels) + cols - 1) // cols
     header, gap, footer = 64, 12, 32
-    canvas = Image.new("RGB", (width * cols + gap, rows * (height + header + gap) + footer), "white")
+    canvas = Image.new(
+        "RGB", (width * cols + gap, rows * (height + header + gap) + footer), "white"
+    )
     draw = ImageDraw.Draw(canvas)
     for index, (name, boxes, scores) in enumerate(panels):
         x = index % cols * (width + gap)
@@ -38,5 +43,10 @@ def comparison(image, truth, predictions):
         draw.text((x + 6, y + 3), name, font=ImageFont.load_default(size=22), fill="#163346")
         draw.text((x + 6, y + 31), details, font=ImageFont.load_default(size=19), fill="#526977")
         canvas.paste(outlined(image, boxes, colors), (x, y + header))
-    draw.text((8, canvas.height-footer+5), "Blue: labels   Green: matched   Orange: unmatched under official labels", font=ImageFont.load_default(size=18), fill="#163346")
+    draw.text(
+        (8, canvas.height - footer + 5),
+        "Blue: labels   Green: matched   Orange: unmatched under official labels",
+        font=ImageFont.load_default(size=18),
+        fill="#163346",
+    )
     return canvas
