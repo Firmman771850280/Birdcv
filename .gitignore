@@ -1,0 +1,37 @@
+# Python and Jupyter
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# BirdCV runtime and downloaded datasets
+/.birdcv_runtime/
+/.birdcv_d_runtime/
+/data/
+/Beach Bird Detection Dataset v1.0/
+/downloads/
+beach-bird.zip
+birdcv_artifacts_v*.zip
+
+# Training outputs and cached predictions
+/runs/
+/display/
+/evidence/
+/validation/
+*.pt
+*.npz
+*.log
+
+# Local editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
